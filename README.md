@@ -2,5 +2,6 @@
 
 ```bash
 git cherry-pick \
-  5dcfa74a7a856e112d50a0e38a7feca45c521f77
+  5dcfa74a7a856e112d50a0e38a7feca45c521f77 \
+  0cbb334891b6a565a6a492b19aa918bff25c3819
 ```
