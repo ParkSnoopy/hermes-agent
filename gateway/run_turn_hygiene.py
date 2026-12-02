@@ -330,12 +330,43 @@ class GatewayTurnHygieneMixin:
         """Best-effort user notice on the hygiene thread; failure is logged, never raised."""
         from gateway.bot_peer_notices import automatic_notices_allowed
         try:
+            if getattr(source, "platform", None) == Platform.LOCAL:
+                if what != "compression-turnhold notice":
+                    self._hmwa_hygiene_local_status(source, "warn", message)
+                return
             _adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
             if _adapter and source.chat_id:
                 await _adapter.emit_warning(source.chat_id, message, metadata=meta,
                                             logical_platform=source.platform)
         except Exception as _werr:
             logger.warning("Failed to deliver %s to user: %s", what, _werr)
+
+    def _hmwa_hygiene_local_status(self, source, kind, text):
+        """Show a local viewer the compression state of a worker that outlives its turn.
+
+        The local adapter's ``send`` publishes nothing; local viewers read the canonical event stream.
+        """
+        if getattr(source, "platform", None) != Platform.LOCAL:
+            return
+        with suppress(Exception):
+            from gateway.session_authorities import active_authority
+            authority = active_authority(self)
+            live = authority.sessions.get(source.chat_id) if authority is not None else None
+            if live is not None:
+                live.event_stream.publish(source.chat_id, {"kind": kind, "text": text}, event_type="status.update")
+
+    def _hmwa_hygiene_note_local_compression(self, source):
+        if getattr(source, "platform", None) != Platform.LOCAL:
+            return
+        with suppress(Exception):
+            from gateway.session_authorities import active_authority
+            from gateway.session_contract import SessionRef
+            from gateway.session_usage import note_compression, publish_cold_cache
+            authority = active_authority(self)
+            live = authority.sessions.get(source.chat_id) if authority is not None else None
+            if live is not None:
+                note_compression(authority, SessionRef(authority.profile_id, source.chat_id), live)
+                publish_cold_cache(live, source.chat_id)
 
     async def _hmwa_hygiene_record_failure_cooldown(self, hs, session_key, session_id, reason):
         """Escalate the failure streak (off-loop) and persist the cooldown, when enabled."""
@@ -390,6 +421,14 @@ class GatewayTurnHygieneMixin:
                         _reset_hygiene_failure_streak(_gw, _skey)
                     except Exception as _rs_err:
                         logger.debug("hygiene streak reset after deferred adoption failed: %s", _rs_err)
+                    session_entry.last_prompt_tokens = 0
+                    _entries = getattr(getattr(_gw, "session_store", None), "_entries", None)
+                    if isinstance(_entries, dict) and (_cur := _entries.get(_skey)) is not None:
+                        _cur.last_prompt_tokens = 0
+                    _gw._hmwa_hygiene_note_local_compression(source)
+                    if callable(getattr(_gw, "_evict_cached_agent", None)):
+                        with suppress(Exception):
+                            _gw._evict_cached_agent(_skey, release_after_turn=True)
                 else:
                     # Nothing to adopt (summary failed / fence refused / superseded): flat spacing so
                     # sustained traffic doesn't spawn and abandon a compressor every turn.
@@ -398,8 +437,12 @@ class GatewayTurnHygieneMixin:
                         "hygiene compression deferred: turn-hold budget expired and the "
                         "detached attempt did not commit",
                     )
+                _gw._hmwa_hygiene_local_status(source, "compacted", "✓ Context compression complete" if _committed
+                                               else "Context compression did not commit; the transcript is unchanged")
 
             attempt.future.add_done_callback(_hyg_adopt_or_space_retry)
+            # `compressing` survives the turn's end in the TUI; the done-callback ends it.
+            self._hmwa_hygiene_local_status(source, "compressing", t("gateway.compress.turnhold_deferred"))
             _log_suffix = (
                 " — the watermark-fenced worker keeps its commit admission and the summary "
                 "will be adopted when it finishes"
@@ -572,6 +615,7 @@ class GatewayTurnHygieneMixin:
         if _hyg_rotated or _hyg_in_place:
             # Persisted (rotation) or persisted by archive_and_compact() (in-place): reset token count.
             session_entry.last_prompt_tokens = 0
+            self._hmwa_hygiene_note_local_compression(source)
             attempt.history = _compressed
             _new_count = len(_compressed)
             _new_tokens = estimate_messages_tokens_rough(_compressed)

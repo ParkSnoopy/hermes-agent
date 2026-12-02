@@ -894,7 +894,16 @@ class GatewaySessionCommandsMixin:
                 return t("gateway.compress.nothing_to_do")
             if result.status != "compressed":
                 return "\n".join(render_compress_result(result))
+            _committed = (
+                tmp_agent.session_id != session_entry.session_id
+                or bool(getattr(tmp_agent, "_last_compaction_in_place", False))
+            )
             await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
+            if _committed:
+                if callable(_note := getattr(self, "_hmwa_hygiene_note_local_compression", None)):
+                    _note(source)
+                if callable(_status := getattr(self, "_hmwa_hygiene_local_status", None)):
+                    _status(source, "compacted", "✓ Context compression complete")
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
             summary = result.summary

@@ -51,9 +51,11 @@ import { flashGoodVibes, flashPet } from './petFlashStore.js'
 import { forgetServerRequest } from './serverRequestStore.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
+  applyCompressedUpdate,
   mutateCanonicalSession,
   openModelConfirmation,
-  switchCanonicalModel
+  switchCanonicalModel,
+  usageAfterManualCompress
 } from './slash/canonicalSessionControls.js'
 import { loadSlashCatalog, refreshSlashCatalogOnSkillsChange } from './slashCatalog.js'
 import { reportStartupLatency } from './startupLatency.js'
@@ -646,6 +648,38 @@ function applyDeferredPickOutcome(
       )
     )
   }
+}
+
+function applyCompactingStatus(kind: string, text: string, sys: (text: string) => void): void {
+  sys(text)
+  turnController.clearStatusTimer()
+  turnController.offTurnCompacting ||= kind === 'compressing'
+  patchUiState({ compacting: true })
+}
+
+function applyCompactedStatus(text: string): void {
+  turnController.offTurnCompacting = false
+  patchUiState(state => ({
+    ...state,
+    compacting: false,
+    ...(text.startsWith('✓') ? { usage: usageAfterManualCompress(state.usage) } : {})
+  }))
+}
+
+function applySessionUpdated(
+  update: Record<string, unknown> | undefined,
+  sid: null | string | undefined,
+  gw: { request: (method: string, params?: Record<string, unknown>) => Promise<unknown> },
+  sinks: { setHistoryItems: GatewayEventHandlerContext['transcript']['setHistoryItems']; sys: (text: string) => void }
+): void {
+  if (update?.operation === 'compress' && sid) {
+    turnController.offTurnCompacting = false
+    void applyCompressedUpdate(gw, sid, update, sinks).catch(() => {})
+
+    return
+  }
+
+  applyDeferredPickOutcome(update, sid, gw, sinks.sys)
 }
 
 interface SessionInfoSinks {
@@ -1263,7 +1297,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'session.updated' as typeof ev.type:
-        applyDeferredPickOutcome(ev.payload as Record<string, unknown> | undefined, sid, gw, sys)
+        applySessionUpdated(ev.payload as Record<string, unknown> | undefined, sid, gw, { setHistoryItems, sys })
 
         return
 
@@ -1342,15 +1376,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         setStatus(p.text)
 
         if (p.kind === 'compressing' || p.kind === 'compacting') {
-          sys(p.text)
-          turnController.clearStatusTimer()
-          patchUiState({ compacting: true })
+          applyCompactingStatus(p.kind, p.text, sys)
 
           return
         }
 
         if (p.kind === 'compacted') {
-          patchUiState({ compacting: false })
+          applyCompactedStatus(p.text)
         }
 
         if (!p.kind || p.kind === 'status') {
