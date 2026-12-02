@@ -1,5 +1,14 @@
 # Hermes Agent
 
+### Rebuild TUI
+```bash
+cd ~/.hermes/hermes-agent/
+pnpm --dir ui-tui run build
+hermes gateway restart
+```
+
+## Patchlog
+
 ### [v0.23.6](./SPEC.v0.23.6.md)
 ```bash
 git cherry-pick \
