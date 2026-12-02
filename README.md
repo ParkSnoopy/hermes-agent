@@ -2,9 +2,12 @@
 
 ### Rebuild TUI
 ```bash
-cd ~/.hermes/hermes-agent/
-pnpm --dir ui-tui run build
-hermes gateway restart
+bash -eo pipefail -c '
+  cd ~/.hermes/hermes-agent
+  source ./activate
+  pnpm --dir ui-tui run build
+  hermes gateway restart --detach
+'
 ```
 
 ## Patchlog
