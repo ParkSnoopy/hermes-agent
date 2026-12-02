@@ -3,7 +3,9 @@
 ### [v0.23.5](./SPEC.v0.23.3.md) (v0.23.3 reused)
 ```bash
 git cherry-pick \
-  907befdfabde7dcf06fffac5e64dee64281febdb
+  907befdfabde7dcf06fffac5e64dee64281febdb \
+  cd395cf901f67b168f1368eb4830ef790113091c \
+  8b325348c57f169d4b9074fdf0bb6abd1760467a
 ```
 
 ### [v0.23.3](./SPEC.v0.23.3.md)
