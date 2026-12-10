@@ -1,5 +1,11 @@
 # Hermes Agent
 
+### [v1.0.0](./SPEC.v1.0.0.md)
+```bash
+git cherry-pick \
+  a5fe8a442ce0f239155be44ddc34ca022c71ea0b
+```
+
 ### [v0.23.6](./SPEC.v0.23.6.md)
 ```bash
 git cherry-pick \
