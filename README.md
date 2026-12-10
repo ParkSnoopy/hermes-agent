@@ -1,5 +1,15 @@
 # Hermes Agent
 
+### Rebuild TUI
+```bash
+bash -eo pipefail -c '
+  cd ~/.hermes/hermes-agent
+  source ./activate
+  pnpm --dir ui-tui run build
+  hermes gateway restart --detach
+'
+```
+
 ### [v1.0.0](./SPEC.v1.0.0.md)
 ```bash
 git cherry-pick \
