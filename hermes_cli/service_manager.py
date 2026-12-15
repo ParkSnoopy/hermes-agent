@@ -100,7 +100,11 @@ def _s6_running() -> bool:
         comm = Path("/proc/1/comm").read_text(encoding="utf-8").strip()
     except OSError:
         return False
-    return comm == "s6-svscan" and Path("/run/s6/basedir").is_dir()
+    return (
+        comm == "s6-svscan"
+        and Path("/run/s6/basedir").is_dir()
+        and (S6_DYNAMIC_SCANDIR / f"{S6_SERVICE_PREFIX}default").is_dir()
+    )
 
 
 # ---------------------------------------------------------------------------
