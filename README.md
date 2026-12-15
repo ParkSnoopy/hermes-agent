@@ -10,6 +10,13 @@ bash -eo pipefail -c '
 '
 ```
 
+### [v1.0.4](./SPEC.v1.0.4.md)
+```bash
+git cherry-pick \
+  1005ca07c59265b2562b5780a718d2653eb6736a \
+  9296a556152820f166a2e4c6722bff61571b9702
+```
+
 ### [v1.0.0](./SPEC.v1.0.0.md)
 ```bash
 git cherry-pick \
