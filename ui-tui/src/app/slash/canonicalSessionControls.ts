@@ -6,7 +6,8 @@ import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
 import { t } from '../../i18n/runtime.js'
 import { asRpcResult, rpcErrorMessage } from '../../lib/rpc.js'
 import { patchOverlayState } from '../overlayStore.js'
-import { getUiState, patchUiState } from '../uiStore.js'
+import { getUiState, patchUiState, showPendingStatus } from '../uiStore.js'
+import { TIMED_OUT_RE } from '../userMessages.js'
 
 import type { SlashRunCtx } from './types.js'
 
@@ -17,6 +18,23 @@ interface MutationGateway {
 // Keep the original CAS tuple after a lost reply. Reissuing the same command
 // must query that receipt, not silently authorize another write at a new revision.
 const pending = new WeakMap<MutationGateway, Map<string, Record<string, unknown>>>()
+const activeCompress = new Set<string>()
+
+function startPendingCompress(sid: null | string) {
+  const restore = showPendingStatus(t('session.status.compressing'))
+
+  if (sid) {
+    activeCompress.add(sid)
+  }
+
+  return () => {
+    if (sid) {
+      activeCompress.delete(sid)
+    }
+
+    restore()
+  }
+}
 
 function modelPayload(arg: string) {
   const parts = arg.trim().split(/\s+/)
@@ -172,7 +190,8 @@ export async function mutateCanonicalSession(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
   stale: () => boolean = () => false,
-  confirm?: string
+  confirm?: string,
+  onRead?: (snapshot: MutationSnapshot) => void
 ) {
   // `confirm`: the owner's one-time token for a guarded model target the user accepted. It keys a
   // separate retained request, so an ambiguous reply to the confirmed send retries that exact one.
@@ -181,7 +200,7 @@ export async function mutateCanonicalSession(
     ...(confirm ? { confirm } : {})
   }
 
-  const mutation = await mutateCanonical(gw, sid, operation, payload, stale)
+  const mutation = await mutateCanonical(gw, sid, operation, payload, stale, onRead)
 
   return mutation?.result ? { result: mutation.result, expectedGeneration: mutation.expectedGeneration } : undefined
 }
@@ -350,7 +369,7 @@ type CompressSummary = { headline?: string; noop?: boolean; note?: string; token
  *  chat model, and nothing publishes `session.usage` for it, so that size would
  *  stay on screen. The classic CLI parks the reading at -1 and paints 0 until
  *  the next reply, and counts the compaction immediately. */
-function usageAfterManualCompress<U extends { compressions?: null | number }>(usage: U): U {
+export function usageAfterManualCompress<U extends { compressions?: null | number }>(usage: U): U {
   const prior = usage.compressions
 
   return {
@@ -401,6 +420,47 @@ async function applyCompressResult(gw: MutationGateway, sid: string, result: Can
   printCompressSummary(result.summary as CompressSummary, ctx)
 }
 
+export async function applyCompressedUpdate(
+  gw: MutationGateway,
+  sid: string,
+  update: Record<string, unknown>,
+  sinks: { setHistoryItems: SlashRunCtx['transcript']['setHistoryItems']; sys: (text: string) => void }
+) {
+  if (activeCompress.has(sid)) {
+    return
+  }
+
+  const before = getUiState()
+  const gen = typeof update.execution_generation === 'number' ? update.execution_generation : undefined
+
+  if (before.sid !== sid || before.busy || (gen !== undefined && gen <= (before.info?.execution_generation ?? -1))) {
+    return
+  }
+
+  const snapshot = asRpcResult(await gw.request('session.resume', { session_id: sid }))
+
+  if (getUiState().sid !== sid || getUiState().info !== before.info || getUiState().busy !== before.busy) {
+    return
+  }
+
+  if (!snapshot || !Array.isArray(snapshot.messages)) {
+    return
+  }
+
+  const info = { ...before.info, ...snapshot.info }
+
+  if (
+    info.execution_epoch !== before.info?.execution_epoch ||
+    (gen !== undefined && (info.execution_generation ?? -1) < gen)
+  ) {
+    return
+  }
+
+  sinks.setHistoryItems([introMsg(info), ...toTranscriptMessages(snapshot.messages)])
+  patchUiState(state => ({ ...state, compacting: false, info, usage: usageAfterManualCompress(state.usage) }))
+  printCompressSummary((update.summary ?? null) as CompressSummary, { transcript: { sys: sinks.sys } } as SlashRunCtx)
+}
+
 export async function runCanonicalSessionControl(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
@@ -408,13 +468,42 @@ export async function runCanonicalSessionControl(
   confirm?: string
 ) {
   const gw = ctx.gateway.gw
+  // The summarizer call runs with no turn, so nothing else tells the bar the chat is working.
+  const clearPending = operation === 'compress' ? startPendingCompress(ctx.sid) : undefined
 
   try {
     if (!ctx.sid) {
       throw new Error(t('slashCmd.core.status.noActiveSession'))
     }
 
-    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm)
+    let revision: number | undefined
+    let mutation: Awaited<ReturnType<typeof mutateCanonicalSession>>
+
+    try {
+      mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm, s => {
+        revision = s.revision
+      })
+    } catch (error) {
+      // A large chat compresses for longer than the RPC timeout, so the timeout alone proves nothing
+      // (a failed compression answers with its own error). Ask the owner for the compression's
+      // real state: a committed one advanced the session revision; otherwise it is still running.
+      if (operation !== 'compress' || !(error instanceof Error && TIMED_OUT_RE.test(error.message))) {
+        throw error
+      }
+
+      const now = asRpcResult<MutationSnapshot>(await gw.request('session.resume', { session_id: ctx.sid }))
+
+      if (ctx.stale()) {
+        return
+      }
+
+      // A retained request skips the revision read; its exact retry answers a committed one itself.
+      if (revision === undefined || now?.revision === revision) {
+        return ctx.transcript.sys(t('canonical.controls.compressingSlow'))
+      }
+
+      return await applyCompressResult(gw, ctx.sid, { execution_generation: now?.execution_generation }, ctx)
+    }
 
     if (!mutation) {
       return
@@ -447,5 +536,7 @@ export async function runCanonicalSessionControl(
     }
   } catch (error) {
     ctx.guardedErr(error)
+  } finally {
+    clearPending?.()
   }
 }
