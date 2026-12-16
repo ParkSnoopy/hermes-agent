@@ -115,8 +115,22 @@ hermes_activation_current() {
 # hermes_ensure_env REPO: leave this shell with REPO's environment, doing
 # nothing when the inherited one is current.
 hermes_ensure_env() {
-    local repo="$1" script
+    local repo="$1" script activated
     hermes_activation_current "$repo" && return 0
+    # A hook launched outside an activated shell can still use the environment already built for
+    # this checkout; composing it reads the install state and provisions nothing.
+    if [[ ${__HERMES_GIT_HOOK:-} == 1 ]]; then
+        script="$(hermes_compose_env "$repo" sh 2>/dev/null || :)"
+        activated="$(printf '%s\n' "$script" | sed -n 's/^export __HERMES_ACTIVATED=//p' | head -n 1)"
+        if [ "$activated" != "" ]; then
+            eval "__HERMES_ACTIVATED=$activated"
+            if hermes_activation_current "$repo"; then
+                hermes_apply_env "$script"
+                return 0
+            fi
+            unset __HERMES_ACTIVATED
+        fi
+    fi
     # An ordinary git command must not bootstrap into the implicit user home.
     if [[ ${__HERMES_GIT_HOOK:-} == 1 ]] &&
        [[ ${HERMES_HOME:-} != *[![:space:]]* || ${HERMES_RUNTIME_DIR:-} != *[![:space:]]* ]]; then
