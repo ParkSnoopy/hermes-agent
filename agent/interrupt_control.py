@@ -9,6 +9,9 @@ import threading
 from typing import Any, NamedTuple, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+from agent.prompt_builder import STEER_DISPLAY_KIND, format_steer_marker, steer_user_row
+from agent.voice_turn_route import framed_steer_text, spoken_mode, spoken_steer_row
+from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
 from tools.context import request_yield as _request_yield
 from tools.context import set_interrupt as _set_interrupt
 
@@ -171,15 +174,11 @@ def drained_steer_row(agent, steer_text: str) -> dict:
     """The user row for *steer_text*, the last ``_drain_pending_steer`` result. Notice parts follow the
     user's own steer outside its marker, so process and subagent output never gains user authority; they
     carry their own machine-provenance footer, as their queued turn would."""
-    from agent.prompt_builder import STEER_DISPLAY_KIND, format_steer_marker, steer_user_row
     with _ic_lock(agent, "_pending_steer_lock"):
         notices = set(_steer_notices(agent))
         drained, parts = vars(agent).get("_steer_last_drain", (None, None))
     if not notices or drained != steer_text or not parts or not any(part.ticket in notices for part in parts):
-        from agent.voice_turn_route import spoken_steer_row
         return spoken_steer_row(agent, steer_text)
-    from agent.voice_turn_route import framed_steer_text, spoken_mode
-    from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
     user_parts = [part for part in parts if part.ticket not in notices]
     notes = "\n\n".join(part.text for part in parts if part.ticket in notices)
     user = "\n".join(part.text for part in user_parts)
