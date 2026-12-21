@@ -181,7 +181,7 @@ def _build_image_request(
     ``ImageEditRequest``."""
     body: dict[str, Any] = {
         "prompt": prompt, "model": API_MODEL, "n": 1, "quality": quality, "size": size,
-        "background": "opaque",
+        "background": "transparent",
     }
     if input_images:
         body["images"] = input_images
