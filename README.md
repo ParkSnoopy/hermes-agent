@@ -1,5 +1,12 @@
 # Hermes Agent
 
+### Plugins
+```bash
+# Force transparent background on Codex OAuth image backend
+git cherry-pick \
+  5f78a513f2109907925e7da626aa292ce13a1a83
+```
+
 ### Rebuild TUI
 ```bash
 bash -eo pipefail -c '
